@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -20,12 +21,14 @@ type Task struct {
 }
 
 // Store is what the HTTP layer depends on, so tests can swap in a fake.
+// Every method is scoped to one user: a task owned by someone else is
+// reported as ErrNotFound, so its existence is not revealed.
 type Store interface {
-	List(ctx context.Context) ([]Task, error)
-	Get(ctx context.Context, id int64) (Task, error)
-	Create(ctx context.Context, title string) (Task, error)
-	SetDone(ctx context.Context, id int64, done bool) (Task, error)
-	Delete(ctx context.Context, id int64) error
+	List(ctx context.Context, userID uuid.UUID) ([]Task, error)
+	Get(ctx context.Context, userID uuid.UUID, id int64) (Task, error)
+	Create(ctx context.Context, userID uuid.UUID, title string) (Task, error)
+	SetDone(ctx context.Context, userID uuid.UUID, id int64, done bool) (Task, error)
+	Delete(ctx context.Context, userID uuid.UUID, id int64) error
 }
 
 type PGStore struct {
@@ -38,28 +41,28 @@ func NewPGStore(pool *pgxpool.Pool) *PGStore {
 
 const columns = "id, title, done, created_at"
 
-func (s *PGStore) List(ctx context.Context) ([]Task, error) {
-	rows, err := s.pool.Query(ctx, "SELECT "+columns+" FROM tasks ORDER BY id")
+func (s *PGStore) List(ctx context.Context, userID uuid.UUID) ([]Task, error) {
+	rows, err := s.pool.Query(ctx, "SELECT "+columns+" FROM tasks WHERE user_id = $1 ORDER BY id", userID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Task])
 }
 
-func (s *PGStore) Get(ctx context.Context, id int64) (Task, error) {
-	return s.queryOne(ctx, "SELECT "+columns+" FROM tasks WHERE id = $1", id)
+func (s *PGStore) Get(ctx context.Context, userID uuid.UUID, id int64) (Task, error) {
+	return s.queryOne(ctx, "SELECT "+columns+" FROM tasks WHERE user_id = $1 AND id = $2", userID, id)
 }
 
-func (s *PGStore) Create(ctx context.Context, title string) (Task, error) {
-	return s.queryOne(ctx, "INSERT INTO tasks (title) VALUES ($1) RETURNING "+columns, title)
+func (s *PGStore) Create(ctx context.Context, userID uuid.UUID, title string) (Task, error) {
+	return s.queryOne(ctx, "INSERT INTO tasks (user_id, title) VALUES ($1, $2) RETURNING "+columns, userID, title)
 }
 
-func (s *PGStore) SetDone(ctx context.Context, id int64, done bool) (Task, error) {
-	return s.queryOne(ctx, "UPDATE tasks SET done = $2 WHERE id = $1 RETURNING "+columns, id, done)
+func (s *PGStore) SetDone(ctx context.Context, userID uuid.UUID, id int64, done bool) (Task, error) {
+	return s.queryOne(ctx, "UPDATE tasks SET done = $3 WHERE user_id = $1 AND id = $2 RETURNING "+columns, userID, id, done)
 }
 
-func (s *PGStore) Delete(ctx context.Context, id int64) error {
-	tag, err := s.pool.Exec(ctx, "DELETE FROM tasks WHERE id = $1", id)
+func (s *PGStore) Delete(ctx context.Context, userID uuid.UUID, id int64) error {
+	tag, err := s.pool.Exec(ctx, "DELETE FROM tasks WHERE user_id = $1 AND id = $2", userID, id)
 	if err != nil {
 		return err
 	}
