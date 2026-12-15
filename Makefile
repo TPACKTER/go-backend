@@ -1,4 +1,4 @@
-.PHONY: run test lint db up down
+.PHONY: run test lint db up down token
 
 # Load .env if it exists
 -include .env
@@ -6,6 +6,9 @@ export
 
 run:          ## run the API locally (needs a DB: `make db`)
 	go run ./cmd/api
+
+token:        ## print a dev access token (uses SUPABASE_JWT_SECRET)
+	@go run ./cmd/devtoken
 
 test:
 	go test -race ./...

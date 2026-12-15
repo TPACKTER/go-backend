@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/TPACKTER/go-backend/internal/auth"
 	"github.com/TPACKTER/go-backend/internal/config"
 	"github.com/TPACKTER/go-backend/internal/database"
 	"github.com/TPACKTER/go-backend/internal/httpapi"
@@ -35,6 +36,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	verifier, err := newVerifier(ctx, cfg)
+	if err != nil {
+		return err
+	}
+
 	pool, err := database.Connect(ctx, cfg.DatabaseURL, cfg.SimpleProtocol)
 	if err != nil {
 		return err
@@ -47,7 +53,7 @@ func run(log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.NewServer(task.NewPGStore(pool), pool, log),
+		Handler:           httpapi.NewServer(task.NewPGStore(pool), pool, verifier.Middleware, log),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -69,4 +75,11 @@ func run(log *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+func newVerifier(ctx context.Context, cfg config.Config) (*auth.Verifier, error) {
+	if cfg.SupabaseURL != "" {
+		return auth.NewJWKSVerifier(ctx, cfg.SupabaseURL)
+	}
+	return auth.NewSecretVerifier(cfg.JWTSecret), nil
 }

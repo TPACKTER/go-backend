@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TPACKTER/go-backend/internal/auth"
 	"github.com/TPACKTER/go-backend/internal/task"
+	"github.com/google/uuid"
 )
 
 // Pinger reports whether a dependency (the database) is reachable.
@@ -25,16 +27,21 @@ type Server struct {
 	log   *slog.Logger
 }
 
-func NewServer(tasks task.Store, db Pinger, log *slog.Logger) http.Handler {
+// NewServer wires the routes. /healthz is public; every /tasks route passes
+// through requireAuth, which must put the user ID in the request context.
+func NewServer(tasks task.Store, db Pinger, requireAuth func(http.Handler) http.Handler, log *slog.Logger) http.Handler {
 	s := &Server{tasks: tasks, db: db, log: log}
+
+	protected := http.NewServeMux()
+	protected.HandleFunc("GET /tasks", s.listTasks)
+	protected.HandleFunc("POST /tasks", s.createTask)
+	protected.HandleFunc("GET /tasks/{id}", s.getTask)
+	protected.HandleFunc("PATCH /tasks/{id}", s.updateTask)
+	protected.HandleFunc("DELETE /tasks/{id}", s.deleteTask)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
-	mux.HandleFunc("GET /tasks", s.listTasks)
-	mux.HandleFunc("POST /tasks", s.createTask)
-	mux.HandleFunc("GET /tasks/{id}", s.getTask)
-	mux.HandleFunc("PATCH /tasks/{id}", s.updateTask)
-	mux.HandleFunc("DELETE /tasks/{id}", s.deleteTask)
+	mux.Handle("/", requireAuth(protected))
 
 	return s.logRequests(mux)
 }
@@ -50,7 +57,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
-	tasks, err := s.tasks.List(r.Context())
+	tasks, err := s.tasks.List(r.Context(), user(r))
 	if err != nil {
 		s.internalError(w, err)
 		return
@@ -63,7 +70,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, err := s.tasks.Get(r.Context(), id)
+	t, err := s.tasks.Get(r.Context(), user(r), id)
 	s.respond(w, http.StatusOK, t, err)
 }
 
@@ -79,7 +86,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "title must be 1-200 characters")
 		return
 	}
-	t, err := s.tasks.Create(r.Context(), title)
+	t, err := s.tasks.Create(r.Context(), user(r), title)
 	s.respond(w, http.StatusCreated, t, err)
 }
 
@@ -98,7 +105,7 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "done is required")
 		return
 	}
-	t, err := s.tasks.SetDone(r.Context(), id, *body.Done)
+	t, err := s.tasks.SetDone(r.Context(), user(r), id, *body.Done)
 	s.respond(w, http.StatusOK, t, err)
 }
 
@@ -107,7 +114,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.tasks.Delete(r.Context(), id); err != nil {
+	if err := s.tasks.Delete(r.Context(), user(r), id); err != nil {
 		s.respond(w, 0, nil, err)
 		return
 	}
@@ -137,6 +144,16 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		s.log.Info("request", "method", r.Method, "path", r.URL.Path, "duration", time.Since(start))
 	})
+}
+
+// user returns the authenticated user. Routes reach it only through
+// requireAuth, so a missing user is a wiring bug, not a client error.
+func user(r *http.Request) uuid.UUID {
+	id, ok := auth.UserID(r.Context())
+	if !ok {
+		panic("httpapi: handler reached without authenticated user")
+	}
+	return id
 }
 
 func parseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
